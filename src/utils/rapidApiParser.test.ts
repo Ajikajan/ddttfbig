@@ -96,3 +96,48 @@ test('parseRapidApiPayload unwraps nested data envelope from Instagram Reels res
   assert.equal(nested.hdUrl, 'https://cdn.example.com/ig-reel-720.mp4');
   assert.equal(nested.audioUrl, 'https://cdn.example.com/ig-reel-audio.mp3');
 });
+
+test('parseRapidApiPayload keeps mp4 video even when video_available is false', () => {
+  const res = parseRapidApiPayload({
+    data: {
+      title: 'Reels Keluarga',
+      medias: [
+        {
+          url: 'https://cdn.example.com/reel.mp4',
+          extension: 'mp4',
+          quality: 'HD',
+          type: 'video',
+          video_available: false,
+        },
+        {
+          url: 'https://cdn.example.com/reel.mp3',
+          extension: 'mp3',
+          quality: 'audio',
+          type: 'audio',
+        },
+      ],
+    },
+  });
+
+  assert.ok(res);
+  assert.equal(res.hdUrl, 'https://cdn.example.com/reel.mp4');
+  assert.equal(res.audioUrl, 'https://cdn.example.com/reel.mp3');
+});
+
+test('parseRapidApiPayload maps 3+ video resolutions into HD, Standar, and Hemat Kuota plus audio', () => {
+  const res = parseRapidApiPayload({
+    title: 'Ceramah Singkat',
+    medias: [
+      { url: 'https://cdn.example.com/360.mp4', quality: '360p', extension: 'mp4', type: 'video', audio_available: true },
+      { url: 'https://cdn.example.com/1080.mp4', quality: '1080p', extension: 'mp4', type: 'video', audio_available: true },
+      { url: 'https://cdn.example.com/720.mp4', quality: '720p', extension: 'mp4', type: 'video', audio_available: true },
+      { url: 'https://cdn.example.com/suara.mp3', quality: 'audio', extension: 'mp3', type: 'audio' },
+    ],
+  });
+
+  assert.ok(res);
+  assert.equal(res.hdUrl, 'https://cdn.example.com/1080.mp4');
+  assert.equal(res.sdUrl, 'https://cdn.example.com/720.mp4');
+  assert.equal(res.saverUrl, 'https://cdn.example.com/360.mp4');
+  assert.equal(res.audioUrl, 'https://cdn.example.com/suara.mp3');
+});

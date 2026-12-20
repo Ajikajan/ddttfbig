@@ -1,27 +1,52 @@
 import { isSafeHttpUrl } from './videoUrl.ts';
 
+export interface ParsedVideoCandidate {
+  url: string;
+  qualityLabel: string;
+  ext: string;
+  sizeBytes: number | null;
+  hasAudio: boolean;
+}
+
 export interface ParsedRapidMedia {
   title: string;
   author: string;
   durationSec: number | null;
   thumbnailUrl: string | null;
+  hd: ParsedVideoCandidate | null;
+  sd: ParsedVideoCandidate | null;
+  saver: ParsedVideoCandidate | null;
+  audioUrl: string | null;
+  audioSizeBytes: number | null;
+  audioExt: string;
+  // Convenience aliases
   hdUrl: string | null;
   sdUrl: string | null;
-  audioUrl: string | null;
+  saverUrl: string | null;
 }
 
 interface RawMediaItem {
   url?: unknown;
   download_url?: unknown;
   link?: unknown;
+  src?: unknown;
   quality?: unknown;
   label?: unknown;
+  resolution?: unknown;
   extension?: unknown;
   ext?: unknown;
+  mimeType?: unknown;
+  mime_type?: unknown;
   type?: unknown;
+  media_type?: unknown;
   is_audio?: unknown;
   video_available?: unknown;
   audio_available?: unknown;
+  size?: unknown;
+  data_size?: unknown;
+  filesize?: unknown;
+  contentLength?: unknown;
+  height?: unknown;
 }
 
 export function parseDurationValue(raw: unknown): number | null {
@@ -46,15 +71,67 @@ export function parseDurationValue(raw: unknown): number | null {
   return null;
 }
 
-function scoreVideoQuality(qualityRaw: string): number {
+function parseSizeBytes(item: RawMediaItem): number | null {
+  const candidates = [item.size, item.data_size, item.filesize, item.contentLength];
+  for (const raw of candidates) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw;
+    }
+    if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+      const n = Number(raw.trim());
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return null;
+}
+
+function parseResolutionLabel(qualityRaw: string, heightRaw: unknown): string {
+  const match = qualityRaw.match(/(\d{3,4})\s*p/i);
+  if (match) return `${match[1]}p`;
+  if (typeof heightRaw === 'number' && heightRaw >= 144 && heightRaw <= 4320) {
+    return `${heightRaw}p`;
+  }
   const q = qualityRaw.toLowerCase();
-  let score = 10;
+  if (q.includes('1080') || q.includes('full hd') || q.includes('fhd')) return '1080p';
+  if (q.includes('720')) return '720p';
+  if (q.includes('540')) return '540p';
+  if (q.includes('480')) return '480p';
+  if (q.includes('360')) return '360p';
+  if (q.includes('240')) return '240p';
+  if (q.includes('hd')) return 'HD';
+  if (q.includes('sd')) return 'SD';
+  return '';
+}
+
+function scoreVideoQuality(
+  qualityRaw: string,
+  heightRaw: unknown,
+  audioAvailable: unknown,
+  mimeOrExt: string
+): number {
+  const q = qualityRaw.toLowerCase();
+  let score = 20;
+
+  // Strongly prefer combined video+audio MP4 streams (so the downloaded video has sound!)
+  if (audioAvailable === true) score += 60;
+  if (audioAvailable === false) score -= 25;
+
   if (q.includes('no_watermark') || q.includes('no watermark') || q.includes('nowm')) score += 40;
-  if (q.includes('watermark') && !q.includes('no_watermark') && !q.includes('no watermark')) score -= 35;
-  if (q.includes('1080') || q.includes('full hd') || q.includes('fhd')) score += 30;
-  else if (q.includes('720') || q.includes('hd')) score += 20;
-  else if (q.includes('480')) score += 8;
-  else if (q.includes('360') || q.includes('sd')) score += 5;
+  if (q.includes('watermark') && !q.includes('no_watermark') && !q.includes('no watermark')) score -= 45;
+
+  if (mimeOrExt.includes('mp4')) score += 10;
+
+  const height =
+    typeof heightRaw === 'number' && Number.isFinite(heightRaw)
+      ? heightRaw
+      : Number(q.match(/(\d{3,4})\s*p/)?.[1] || 0);
+
+  if (height >= 1080 || q.includes('full hd') || q.includes('fhd')) score += 35;
+  else if (height >= 720 || q.includes('hd')) score += 25;
+  else if (height >= 480) score += 12;
+  else if (height >= 360 || q.includes('sd')) score += 6;
+  else if (height > 0) score += 2;
+
   return score;
 }
 
@@ -83,7 +160,6 @@ function extractAuthorName(data: Record<string, unknown>): string {
 }
 
 function unwrapPayload(root: Record<string, unknown>): Record<string, unknown> {
-  // Some RapidAPI wrappers return { status, code, data: { medias: [...] } }
   const candidates = [root.data, root.result];
   for (const cand of candidates) {
     if (cand && typeof cand === 'object' && !Array.isArray(cand)) {
@@ -91,6 +167,8 @@ function unwrapPayload(root: Record<string, unknown>): Record<string, unknown> {
       if (
         Array.isArray(inner.medias) ||
         Array.isArray(inner.links) ||
+        Array.isArray(inner.videos) ||
+        Array.isArray(inner.formats) ||
         Array.isArray(inner.items) ||
         typeof inner.download_url === 'string' ||
         typeof inner.video_url === 'string' ||
@@ -104,12 +182,73 @@ function unwrapPayload(root: Record<string, unknown>): Record<string, unknown> {
   return root;
 }
 
+function isAudioOnlyEntry(
+  item: RawMediaItem,
+  typeStr: string,
+  extStr: string,
+  mimeStr: string,
+  qualityStr: string,
+  rawUrl: string
+): boolean {
+  const audioExts = new Set(['mp3', 'm4a', 'ogg', 'wav', 'aac', 'opus', 'flac']);
+  const videoExts = new Set(['mp4', 'mov', 'webm', 'mkv']);
+
+  if (item.is_audio === true) return true;
+  if (audioExts.has(extStr)) return true;
+  if (mimeStr.startsWith('audio/')) return true;
+  if (typeStr === 'audio') return true;
+
+  const qLower = qualityStr.toLowerCase();
+  const hasVideoHint =
+    typeStr === 'video' ||
+    typeStr === 'reel' ||
+    videoExts.has(extStr) ||
+    mimeStr.startsWith('video/') ||
+    /\.mp4(\?|$)/i.test(rawUrl) ||
+    /\b(1080|720|540|480|360|240)p?\b/.test(qLower) ||
+    qLower.includes('hd') ||
+    qLower.includes('sd') ||
+    qLower.includes('video') ||
+    qLower.includes('watermark');
+
+  if (hasVideoHint) {
+    return false;
+  }
+
+  // Only fall back to video_available === false when there are NO video hints at all
+  if (qLower.includes('audio') || qLower.includes('mp3') || item.video_available === false) {
+    return true;
+  }
+
+  return false;
+}
+
+function isImageOnlyEntry(
+  typeStr: string,
+  extStr: string,
+  mimeStr: string,
+  rawUrl: string
+): boolean {
+  const imageExts = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
+  if (typeStr === 'image' || typeStr === 'photo' || typeStr === 'thumbnail') return true;
+  if (imageExts.has(extStr)) return true;
+  if (mimeStr.startsWith('image/')) return true;
+  if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(rawUrl) && typeStr !== 'video') return true;
+  return false;
+}
+
 export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null {
   if (!payload || typeof payload !== 'object') return null;
   const root = payload as Record<string, unknown>;
 
   if (root.ok === false || root.error === true) return null;
-  if (typeof root.error === 'string' && root.error.trim().length > 0 && !root.medias && !root.data) {
+  if (
+    typeof root.error === 'string' &&
+    root.error.trim().length > 0 &&
+    !root.medias &&
+    !root.data &&
+    !root.links
+  ) {
     return null;
   }
 
@@ -132,19 +271,26 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
     null;
   const thumbnailUrl = thumbRaw && isSafeHttpUrl(thumbRaw) ? thumbRaw : null;
 
-  let hdUrl: string | null = null;
-  let sdUrl: string | null = null;
+  let hd: ParsedVideoCandidate | null = null;
+  let sd: ParsedVideoCandidate | null = null;
+  let saver: ParsedVideoCandidate | null = null;
   let audioUrl: string | null = null;
+  let audioSizeBytes: number | null = null;
+  let audioExt = 'mp3';
 
   const listCandidate = Array.isArray(data.medias)
     ? data.medias
     : Array.isArray(data.links)
       ? data.links
-      : null;
+      : Array.isArray(data.videos)
+        ? data.videos
+        : Array.isArray(data.formats)
+          ? data.formats
+          : null;
 
-  // Format A: `medias` / `links` array (supports both flat and wrapped RapidAPI responses)
   if (listCandidate && listCandidate.length > 0) {
-    const videos: { url: string; score: number }[] = [];
+    const videos: { candidate: ParsedVideoCandidate; score: number; watermarked: boolean }[] = [];
+
     for (const entry of listCandidate as RawMediaItem[]) {
       if (!entry || typeof entry !== 'object') continue;
       const rawUrl =
@@ -154,65 +300,106 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
             ? entry.download_url
             : typeof entry.link === 'string'
               ? entry.link
-              : '';
+              : typeof entry.src === 'string'
+                ? entry.src
+                : '';
       if (!rawUrl || !isSafeHttpUrl(rawUrl)) continue;
 
-      const typeStr = typeof entry.type === 'string' ? entry.type.toLowerCase() : '';
+      const typeStr =
+        typeof entry.type === 'string'
+          ? entry.type.toLowerCase()
+          : typeof entry.media_type === 'string'
+            ? entry.media_type.toLowerCase()
+            : '';
       const extStr =
         typeof entry.extension === 'string'
-          ? entry.extension.toLowerCase()
+          ? entry.extension.toLowerCase().replace(/^\./, '')
           : typeof entry.ext === 'string'
-            ? entry.ext.toLowerCase()
+            ? entry.ext.toLowerCase().replace(/^\./, '')
+            : '';
+      const mimeStr =
+        typeof entry.mimeType === 'string'
+          ? entry.mimeType.toLowerCase()
+          : typeof entry.mime_type === 'string'
+            ? entry.mime_type.toLowerCase()
             : '';
       const qualityStr =
         typeof entry.quality === 'string'
           ? entry.quality
           : typeof entry.label === 'string'
             ? entry.label
-            : '';
+            : typeof entry.resolution === 'string'
+              ? entry.resolution
+              : '';
 
-      const isAudio =
-        entry.is_audio === true ||
-        entry.video_available === false ||
-        typeStr === 'audio' ||
-        extStr === 'mp3' ||
-        extStr === 'm4a' ||
-        qualityStr.toLowerCase() === 'audio';
-
-      if (isAudio) {
-        if (!audioUrl) audioUrl = rawUrl;
+      if (isImageOnlyEntry(typeStr, extStr, mimeStr, rawUrl)) {
         continue;
       }
 
-      if (
-        typeStr === 'image' ||
-        typeStr === 'photo' ||
-        extStr === 'jpg' ||
-        extStr === 'jpeg' ||
-        extStr === 'png' ||
-        extStr === 'webp'
-      ) {
+      if (isAudioOnlyEntry(entry, typeStr, extStr, mimeStr, qualityStr, rawUrl)) {
+        const candidateExt = extStr === 'm4a' || mimeStr.includes('mp4') ? 'm4a' : 'mp3';
+        // Prefer real MP3 over other audio containers when multiple exist
+        if (!audioUrl || (audioExt !== 'mp3' && candidateExt === 'mp3')) {
+          audioUrl = rawUrl;
+          audioExt = candidateExt;
+          audioSizeBytes = parseSizeBytes(entry);
+        }
         continue;
       }
 
-      let score = scoreVideoQuality(qualityStr);
-      if (entry.audio_available === true) score += 15;
-      videos.push({ url: rawUrl, score });
+      const qLower = qualityStr.toLowerCase();
+      const watermarked =
+        qLower.includes('watermark') &&
+        !qLower.includes('no_watermark') &&
+        !qLower.includes('no watermark');
+
+      const score = scoreVideoQuality(
+        qualityStr,
+        entry.height,
+        entry.audio_available,
+        `${extStr} ${mimeStr}`
+      );
+      const resLabel = parseResolutionLabel(qualityStr, entry.height);
+      const ext = extStr === 'webm' || extStr === 'mov' ? extStr : 'mp4';
+
+      videos.push({
+        candidate: {
+          url: rawUrl,
+          qualityLabel: resLabel,
+          ext,
+          sizeBytes: parseSizeBytes(entry),
+          hasAudio: entry.audio_available !== false,
+        },
+        score,
+        watermarked,
+      });
     }
 
-    videos.sort((a, b) => b.score - a.score);
-    const nonWatermarked = videos.filter((v) => v.score >= 0);
-    const candidates = nonWatermarked.length > 0 ? nonWatermarked : videos;
-    const uniqueVideos: string[] = [];
-    for (const v of candidates) {
-      if (!uniqueVideos.includes(v.url)) uniqueVideos.push(v.url);
+    // Prefer non-watermarked & combined video+audio streams first
+    const nonWatermarked = videos.filter((v) => !v.watermarked);
+    const wmFiltered = nonWatermarked.length > 0 ? nonWatermarked : videos;
+    const withAudio = wmFiltered.filter((v) => v.candidate.hasAudio);
+    const pool = withAudio.length > 0 ? withAudio : wmFiltered;
+
+    pool.sort((a, b) => b.score - a.score);
+
+    const unique: ParsedVideoCandidate[] = [];
+    for (const entry of pool) {
+      if (!unique.some((u) => u.url === entry.candidate.url)) {
+        unique.push(entry.candidate);
+      }
     }
 
-    if (uniqueVideos.length >= 1) hdUrl = uniqueVideos[0];
-    if (uniqueVideos.length >= 2) sdUrl = uniqueVideos[uniqueVideos.length - 1];
+    if (unique.length >= 1) hd = unique[0];
+    if (unique.length === 2) {
+      sd = unique[1];
+    } else if (unique.length >= 3) {
+      sd = unique[Math.floor((unique.length - 1) / 2)];
+      saver = unique[unique.length - 1];
+    }
   }
 
-  // Format B: direct flat URL fields (`download_url`, `video_url`, `hdplay`, `play`, `items`)
+  // Format B: direct flat URL fields (`hdplay`, `download_url`, `video_url`, `play`, `items`)
   const directVideoField =
     (typeof data.hdplay === 'string' && data.hdplay) ||
     (typeof data.download_url === 'string' && data.download_url) ||
@@ -220,11 +407,17 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
     (typeof data.play === 'string' && data.play) ||
     null;
 
-  if (!hdUrl && directVideoField && isSafeHttpUrl(directVideoField)) {
-    hdUrl = directVideoField;
+  if (!hd && directVideoField && isSafeHttpUrl(directVideoField)) {
+    hd = {
+      url: directVideoField,
+      qualityLabel: 'HD',
+      ext: 'mp4',
+      sizeBytes: null,
+      hasAudio: true,
+    };
   }
 
-  if (!hdUrl && Array.isArray(data.items)) {
+  if (!hd && Array.isArray(data.items)) {
     for (const item of data.items as RawMediaItem[]) {
       if (!item || typeof item !== 'object') continue;
       const typeStr = typeof item.type === 'string' ? item.type.toLowerCase() : '';
@@ -235,7 +428,13 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
             ? item.url
             : '';
       if ((typeStr === 'video' || typeStr === 'reel') && candidate && isSafeHttpUrl(candidate)) {
-        hdUrl = candidate;
+        hd = {
+          url: candidate,
+          qualityLabel: 'HD',
+          ext: 'mp4',
+          sizeBytes: parseSizeBytes(item),
+          hasAudio: true,
+        };
         break;
       }
     }
@@ -248,17 +447,25 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
     null;
   if (!audioUrl && directAudioField && isSafeHttpUrl(directAudioField)) {
     audioUrl = directAudioField;
+    audioExt = 'mp3';
   }
 
-  if (!hdUrl && !sdUrl && !audioUrl) return null;
+  if (!hd && !sd && !saver && !audioUrl) return null;
 
   return {
     title,
     author,
     durationSec,
     thumbnailUrl,
-    hdUrl,
-    sdUrl: hdUrl && sdUrl && sdUrl !== hdUrl ? sdUrl : null,
+    hd,
+    sd: sd && (!hd || sd.url !== hd.url) ? sd : null,
+    saver: saver && (!hd || saver.url !== hd.url) && (!sd || saver.url !== sd.url) ? saver : null,
     audioUrl,
+    audioSizeBytes,
+    audioExt,
+    hdUrl: hd?.url ?? null,
+    sdUrl: sd && (!hd || sd.url !== hd.url) ? sd.url : null,
+    saverUrl:
+      saver && (!hd || saver.url !== hd.url) && (!sd || saver.url !== sd.url) ? saver.url : null,
   };
 }

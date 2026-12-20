@@ -195,10 +195,19 @@ function buildResult(params: {
   durationSec: number | null;
   thumbnailUrl: string | null;
   hdUrl?: string | null;
+  hdLabel?: string;
+  hdExt?: string;
   hdSize?: number | null;
   sdUrl?: string | null;
+  sdLabel?: string;
+  sdExt?: string;
   sdSize?: number | null;
+  saverUrl?: string | null;
+  saverLabel?: string;
+  saverExt?: string;
+  saverSize?: number | null;
   audioUrl?: string | null;
+  audioExt?: string;
   audioSize?: number | null;
   referer?: string;
   note?: string;
@@ -209,22 +218,24 @@ function buildResult(params: {
   const formats: VideoFormatOption[] = [];
 
   if (params.hdUrl && isSafeHttpUrl(params.hdUrl)) {
+    const ext = params.hdExt || 'mp4';
     const downloadPath =
       mode === 'direct'
         ? params.hdUrl
         : `/api/download/${registerMediaTarget({
             url: params.hdUrl,
-            filename: sanitizeFilename(`${title}-HD`, params.platform, 'mp4'),
+            filename: sanitizeFilename(`${title}-HD`, params.platform, ext),
             kind: 'video',
-            contentTypeHint: 'video/mp4',
+            contentTypeHint: ext === 'webm' ? 'video/webm' : 'video/mp4',
             referer: params.referer,
           })}`;
+    const resSuffix = params.hdLabel && params.hdLabel !== 'HD' ? ` · ${params.hdLabel}` : '';
     formats.push({
       id: 'hd',
       kind: 'hd',
-      label: 'Video HD (Jernih)',
+      label: `Video HD (Jernih)${resSuffix}`,
       sublabel: 'Tanpa watermark · Kualitas terbaik',
-      ext: 'mp4',
+      ext,
       sizeBytes: params.hdSize ?? null,
       watermarkFree: true,
       downloadPath,
@@ -233,22 +244,24 @@ function buildResult(params: {
   }
 
   if (params.sdUrl && isSafeHttpUrl(params.sdUrl)) {
+    const ext = params.sdExt || 'mp4';
     const downloadPath =
       mode === 'direct'
         ? params.sdUrl
         : `/api/download/${registerMediaTarget({
             url: params.sdUrl,
-            filename: sanitizeFilename(`${title}-SD`, params.platform, 'mp4'),
+            filename: sanitizeFilename(`${title}-Standar`, params.platform, ext),
             kind: 'video',
-            contentTypeHint: 'video/mp4',
+            contentTypeHint: ext === 'webm' ? 'video/webm' : 'video/mp4',
             referer: params.referer,
           })}`;
+    const resSuffix = params.sdLabel ? ` · ${params.sdLabel}` : '';
     formats.push({
       id: 'sd',
       kind: 'sd',
-      label: params.hdUrl ? 'Video Standar (Hemat Kuota)' : 'Video MP4',
-      sublabel: 'Tanpa watermark · Ukuran lebih ringan',
-      ext: 'mp4',
+      label: (params.saverUrl ? 'Video Standar' : 'Video Standar (Hemat Kuota)') + resSuffix,
+      sublabel: 'Tanpa watermark · Seimbang & cepat',
+      ext,
       sizeBytes: params.sdSize ?? null,
       watermarkFree: true,
       downloadPath,
@@ -256,28 +269,65 @@ function buildResult(params: {
     });
   }
 
+  if (params.saverUrl && isSafeHttpUrl(params.saverUrl)) {
+    const ext = params.saverExt || 'mp4';
+    const downloadPath =
+      mode === 'direct'
+        ? params.saverUrl
+        : `/api/download/${registerMediaTarget({
+            url: params.saverUrl,
+            filename: sanitizeFilename(`${title}-Hemat`, params.platform, ext),
+            kind: 'video',
+            contentTypeHint: ext === 'webm' ? 'video/webm' : 'video/mp4',
+            referer: params.referer,
+          })}`;
+    const resSuffix = params.saverLabel ? ` · ${params.saverLabel}` : '';
+    formats.push({
+      id: 'saver',
+      kind: 'saver',
+      label: `Video Hemat Kuota${resSuffix}`,
+      sublabel: 'Tanpa watermark · File paling ringan',
+      ext,
+      sizeBytes: params.saverSize ?? null,
+      watermarkFree: true,
+      downloadPath,
+      directDownload: mode === 'direct',
+    });
+  }
+
   if (params.audioUrl && isSafeHttpUrl(params.audioUrl)) {
+    const ext = params.audioExt || 'mp3';
     const downloadPath =
       mode === 'direct'
         ? params.audioUrl
         : `/api/download/${registerMediaTarget({
             url: params.audioUrl,
-            filename: sanitizeFilename(title, params.platform, 'mp3'),
+            filename: sanitizeFilename(title, params.platform, ext),
             kind: 'audio',
-            contentTypeHint: 'audio/mpeg',
+            contentTypeHint: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
             referer: params.referer,
           })}`;
     formats.push({
       id: 'audio',
       kind: 'audio',
-      label: 'Suara Saja (MP3)',
+      label: `Hanya Suara (${ext.toUpperCase()})`,
       sublabel: 'Cocok untuk lagu atau rekaman suara',
-      ext: 'mp3',
+      ext,
       sizeBytes: params.audioSize ?? null,
       watermarkFree: true,
       downloadPath,
       directDownload: mode === 'direct',
     });
+  }
+
+  const videoCount = formats.filter((f) => f.kind !== 'audio').length;
+  let note = params.note;
+  if (!note && videoCount === 0 && formats.length > 0) {
+    note =
+      'Catatan: Sumber video ini hanya menyediakan file suara saja. Pastikan tautan mengarah ke video/Reels publik.';
+  } else if (!note && videoCount === 1) {
+    note =
+      'Catatan: Pilihan resolusi mengikuti file yang disediakan langsung oleh aplikasi asalnya (saat ini tersedia 1 ukuran video).';
   }
 
   let thumbnailPath: string | null = null;
@@ -305,7 +355,7 @@ function buildResult(params: {
     durationSec: params.durationSec,
     thumbnailPath,
     formats,
-    note: params.note,
+    note,
   };
 }
 
@@ -633,9 +683,21 @@ async function tryRapidApi(
         author: parsed.author || fallbackAuthor,
         durationSec: parsed.durationSec,
         thumbnailUrl: parsed.thumbnailUrl,
-        hdUrl: parsed.hdUrl,
-        sdUrl: parsed.sdUrl,
+        hdUrl: parsed.hd?.url ?? null,
+        hdLabel: parsed.hd?.qualityLabel,
+        hdExt: parsed.hd?.ext,
+        hdSize: parsed.hd?.sizeBytes ?? null,
+        sdUrl: parsed.sd?.url ?? null,
+        sdLabel: parsed.sd?.qualityLabel,
+        sdExt: parsed.sd?.ext,
+        sdSize: parsed.sd?.sizeBytes ?? null,
+        saverUrl: parsed.saver?.url ?? null,
+        saverLabel: parsed.saver?.qualityLabel,
+        saverExt: parsed.saver?.ext,
+        saverSize: parsed.saver?.sizeBytes ?? null,
         audioUrl: parsed.audioUrl,
+        audioExt: parsed.audioExt,
+        audioSize: parsed.audioSizeBytes,
         referer: url,
         mode,
       }),
@@ -684,7 +746,33 @@ export async function extractVideoInfo(
 
   // 3. For IG / FB / YT Shorts, prefer RapidAPI (if configured) before scraping fallback
   const rapidAttempt = await tryRapidApi(url, platform, mode);
-  if (rapidAttempt.result) return rapidAttempt.result;
+  if (rapidAttempt.result) {
+    const hasVideo = rapidAttempt.result.formats.some((f) => f.kind !== 'audio');
+    // Safety net: if RapidAPI only returned audio on IG/FB, try public HTML video fallback and merge
+    if (!hasVideo && (platform === 'instagram' || platform === 'facebook')) {
+      try {
+        const ogResult = await extractOpenGraphMedia(
+          cleanTrackingParams(url, platform),
+          platform,
+          mode
+        );
+        if (ogResult && ogResult.formats.some((f) => f.kind !== 'audio')) {
+          return {
+            ...ogResult,
+            title: rapidAttempt.result.title || ogResult.title,
+            author: rapidAttempt.result.author || ogResult.author,
+            durationSec: rapidAttempt.result.durationSec ?? ogResult.durationSec,
+            thumbnailPath: rapidAttempt.result.thumbnailPath || ogResult.thumbnailPath,
+            formats: [...ogResult.formats, ...rapidAttempt.result.formats],
+            note: undefined,
+          };
+        }
+      } catch {
+        // Keep audio-only result below
+      }
+    }
+    return rapidAttempt.result;
+  }
 
   // 4. Facebook / Instagram public metadata & stream extractor
   if (platform === 'facebook' || platform === 'instagram') {

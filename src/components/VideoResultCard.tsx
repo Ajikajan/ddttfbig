@@ -175,6 +175,10 @@ export function VideoResultCard({
         </p>
       )}
 
+      {result.note && (
+        <p className="mt-3 text-sm text-slate-600 leading-relaxed">{result.note}</p>
+      )}
+
       <div className="mt-4 pt-4 border-t border-slate-100 flex justify-end">
         <button
           type="button"

@@ -1,6 +1,6 @@
 import type { PlatformId } from '../utils/videoUrl.ts';
 
-export type QualityKind = 'hd' | 'sd' | 'audio';
+export type QualityKind = 'hd' | 'sd' | 'saver' | 'audio';
 
 export interface VideoFormatOption {
   id: string;
