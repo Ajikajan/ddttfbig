@@ -61,6 +61,7 @@ function checkExtractRateLimit(req: Request, res: Response, next: NextFunction):
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     ok: true,
+    rapidApiConfigured: Boolean(process.env.RAPIDAPI_KEY?.trim()),
     cobaltConfigured: Boolean(process.env.COBALT_API_URL?.trim()),
   });
 });

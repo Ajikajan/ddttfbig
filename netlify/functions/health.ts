@@ -3,6 +3,7 @@ export default async function handler(): Promise<Response> {
     JSON.stringify({
       ok: true,
       mode: 'netlify',
+      rapidApiConfigured: Boolean(process.env.RAPIDAPI_KEY?.trim()),
       cobaltConfigured: Boolean(process.env.COBALT_API_URL?.trim()),
     }),
     {

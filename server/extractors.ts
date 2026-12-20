@@ -8,6 +8,7 @@ import {
   sanitizeFilename,
 } from '../src/utils/videoUrl.ts';
 import type { ExtractedVideoResult, VideoFormatOption } from '../src/types/video.ts';
+import { parseRapidApiPayload } from '../src/utils/rapidApiParser.ts';
 
 export interface StoredMediaEntry {
   url: string;
@@ -511,6 +512,71 @@ export class ExtractionError extends Error {
   }
 }
 
+async function tryRapidApi(
+  url: string,
+  platform: PlatformId,
+  mode: ExtractMode
+): Promise<ExtractedVideoResult | null> {
+  const apiKey = process.env.RAPIDAPI_KEY?.trim();
+  if (!apiKey) return null;
+
+  const rawHost = process.env.RAPIDAPI_HOST?.trim() || 'social-download-all-in-one.p.rapidapi.com';
+  const rawEndpoint =
+    process.env.RAPIDAPI_ENDPOINT?.trim() || `https://${rawHost}/v1/social/autolink`;
+
+  if (!isSafeHttpUrl(rawEndpoint)) return null;
+
+  let endpointHost = rawHost;
+  try {
+    endpointHost = new URL(rawEndpoint).host;
+  } catch {
+    return null;
+  }
+
+  try {
+    const { response } = await safeFetch(rawEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-rapidapi-key': apiKey,
+        'x-rapidapi-host': endpointHost,
+      },
+      body: JSON.stringify({ url }),
+    });
+
+    if (!response.ok) return null;
+    const payload: unknown = await response.json();
+    const parsed = parseRapidApiPayload(payload);
+    if (!parsed) return null;
+
+    const fallbackAuthor =
+      platform === 'youtube'
+        ? 'YouTube Shorts'
+        : platform === 'instagram'
+          ? 'Instagram'
+          : platform === 'facebook'
+            ? 'Facebook'
+            : 'TikTok';
+
+    return buildResult({
+      platform,
+      sourceUrl: url,
+      title: parsed.title || `Video ${fallbackAuthor}`,
+      author: parsed.author || fallbackAuthor,
+      durationSec: parsed.durationSec,
+      thumbnailUrl: parsed.thumbnailUrl,
+      hdUrl: parsed.hdUrl,
+      sdUrl: parsed.sdUrl,
+      audioUrl: parsed.audioUrl,
+      referer: url,
+      mode,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function extractVideoInfo(
   url: string,
   platform: PlatformId,
@@ -518,25 +584,33 @@ export async function extractVideoInfo(
 ): Promise<ExtractedVideoResult> {
   const mode: ExtractMode = options.mode ?? 'proxy';
 
-  // 1. Optional self-hosted Cobalt resolver for maximum IG/FB/YT reliability
+  // 1. Optional self-hosted Cobalt resolver
   const cobaltResult = await tryCobaltApi(url, platform, mode);
   if (cobaltResult) return cobaltResult;
 
-  // 2. Platform-specific extraction
+  // 2. For TikTok, try unlimited free TikWM first to save RapidAPI monthly quota
   if (platform === 'tiktok') {
     try {
       const tikResult = await extractTikTok(url, mode);
       if (tikResult) return tikResult;
     } catch {
-      // Fall through to helpful error below
+      // Fall through to RapidAPI fallback below
     }
+
+    const rapidTik = await tryRapidApi(url, platform, mode);
+    if (rapidTik) return rapidTik;
+
     throw new ExtractionError(
       'Video TikTok ini belum bisa diambil saat ini.',
       'Pastikan akun pemilik video tidak dikunci (privat), lalu coba salin ulang link dari tombol Bagikan.'
     );
   }
 
-  // 3. Facebook / Instagram public metadata & stream extractor
+  // 3. For IG / FB / YT Shorts, prefer RapidAPI (if configured) before scraping fallback
+  const rapidResult = await tryRapidApi(url, platform, mode);
+  if (rapidResult) return rapidResult;
+
+  // 4. Facebook / Instagram public metadata & stream extractor
   if (platform === 'facebook' || platform === 'instagram') {
     try {
       const ogResult = await extractOpenGraphMedia(url, platform, mode);
@@ -547,13 +621,13 @@ export async function extractVideoInfo(
     const label = platform === 'facebook' ? 'Facebook' : 'Instagram';
     throw new ExtractionError(
       `Video ${label} ini sedang dilindungi atau membutuhkan akses masuk.`,
-      `Pastikan video ${label} bersifat publik (bukan akun privat atau grup tertutup). Jika masih belum bisa, admin dapat menambahkan layanan pengambil video di pengaturan server (COBALT_API_URL).`
+      `Pastikan video ${label} bersifat publik. Jika masih belum bisa, admin dapat menambahkan RAPIDAPI_KEY di pengaturan Environment variables Netlify agar semua platform bisa diambil.`
     );
   }
 
-  // 4. YouTube Shorts metadata check (direct muxed streams require Cobalt/yt-dlp)
+  // 5. YouTube Shorts requires RapidAPI or Cobalt resolver
   throw new ExtractionError(
-    'YouTube Shorts membutuhkan layanan pengambil video di server.',
-    'Coba gunakan link TikTok terlebih dahulu, atau admin dapat menghubungkan endpoint COBALT_API_URL di pengaturan server agar YouTube Shorts langsung bisa diunduh HD.'
+    'YouTube Shorts membutuhkan kunci layanan pengambil video (RAPIDAPI_KEY atau COBALT_API_URL).',
+    'Tambahkan RAPIDAPI_KEY di pengaturan Environment variables Netlify agar YouTube Shorts bisa langsung diunduh HD.'
   );
 }
