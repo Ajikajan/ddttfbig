@@ -115,13 +115,14 @@ export async function assertSafeRemoteUrl(rawUrl: string): Promise<URL> {
 export async function safeFetch(
   rawUrl: string,
   init: RequestInit = {},
-  maxRedirects = 4
+  maxRedirects = 4,
+  timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<{ response: Response; finalUrl: string }> {
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     await assertSafeRemoteUrl(currentUrl);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(currentUrl, {
         ...init,
@@ -512,43 +513,107 @@ export class ExtractionError extends Error {
   }
 }
 
+function cleanTrackingParams(rawUrl: string, platform: PlatformId): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const stripKeys = ['igsh', 'igshid', 'cnvx', 'utm_source', 'utm_medium', 'utm_campaign', 'fbclid', 'si'];
+    for (const key of stripKeys) {
+      parsed.searchParams.delete(key);
+    }
+    if (platform === 'instagram' && (parsed.pathname.includes('/reel/') || parsed.pathname.includes('/p/'))) {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+interface RapidApiAttempt {
+  configured: boolean;
+  result: ExtractedVideoResult | null;
+  diagnostic?: string;
+}
+
 async function tryRapidApi(
   url: string,
   platform: PlatformId,
   mode: ExtractMode
-): Promise<ExtractedVideoResult | null> {
+): Promise<RapidApiAttempt> {
   const apiKey = process.env.RAPIDAPI_KEY?.trim();
-  if (!apiKey) return null;
+  if (!apiKey) return { configured: false, result: null };
 
   const rawHost = process.env.RAPIDAPI_HOST?.trim() || 'social-download-all-in-one.p.rapidapi.com';
   const rawEndpoint =
     process.env.RAPIDAPI_ENDPOINT?.trim() || `https://${rawHost}/v1/social/autolink`;
 
-  if (!isSafeHttpUrl(rawEndpoint)) return null;
+  if (!isSafeHttpUrl(rawEndpoint)) {
+    return {
+      configured: true,
+      result: null,
+      diagnostic: 'Alamat RAPIDAPI_ENDPOINT tidak valid.',
+    };
+  }
 
   let endpointHost = rawHost;
   try {
     endpointHost = new URL(rawEndpoint).host;
   } catch {
-    return null;
+    return {
+      configured: true,
+      result: null,
+      diagnostic: 'Alamat RAPIDAPI_HOST tidak valid.',
+    };
   }
 
-  try {
-    const { response } = await safeFetch(rawEndpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': endpointHost,
-      },
-      body: JSON.stringify({ url }),
-    });
+  const cleanedUrl = cleanTrackingParams(url, platform);
 
-    if (!response.ok) return null;
+  try {
+    const { response } = await safeFetch(
+      rawEndpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-rapidapi-key': apiKey,
+          'x-rapidapi-host': endpointHost,
+        },
+        body: JSON.stringify({ url: cleanedUrl }),
+      },
+      4,
+      mode === 'direct' ? 8800 : FETCH_TIMEOUT_MS
+    );
+
+    if (!response.ok) {
+      let reason = `Layanan RapidAPI mengembalikan kode ${response.status}.`;
+      if (response.status === 401 || response.status === 403) {
+        reason = 'RAPIDAPI_KEY ditolak atau paket di RapidAPI belum aktif (401/403).';
+      } else if (response.status === 404) {
+        reason = 'Endpoint RapidAPI tidak ditemukan (404). Cek RAPIDAPI_HOST / RAPIDAPI_ENDPOINT.';
+      } else if (response.status === 429) {
+        reason = 'Kuota bulanan RapidAPI sedang penuh atau dibatasi sementara (429).';
+      } else if (response.status >= 500) {
+        reason = `Server RapidAPI sedang sibuk atau gangguan sementara (${response.status}).`;
+      }
+      return { configured: true, result: null, diagnostic: reason };
+    }
+
     const payload: unknown = await response.json();
     const parsed = parseRapidApiPayload(payload);
-    if (!parsed) return null;
+    if (!parsed) {
+      const apiMsg =
+        payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).message === 'string'
+          ? String((payload as Record<string, unknown>).message).slice(0, 120)
+          : '';
+      return {
+        configured: true,
+        result: null,
+        diagnostic: apiMsg
+          ? `RapidAPI belum berhasil membaca video ini (${apiMsg}).`
+          : 'RapidAPI merespons, tetapi tautan video tidak ditemukan (mungkin privat atau format berubah).',
+      };
+    }
 
     const fallbackAuthor =
       platform === 'youtube'
@@ -559,21 +624,31 @@ async function tryRapidApi(
             ? 'Facebook'
             : 'TikTok';
 
-    return buildResult({
-      platform,
-      sourceUrl: url,
-      title: parsed.title || `Video ${fallbackAuthor}`,
-      author: parsed.author || fallbackAuthor,
-      durationSec: parsed.durationSec,
-      thumbnailUrl: parsed.thumbnailUrl,
-      hdUrl: parsed.hdUrl,
-      sdUrl: parsed.sdUrl,
-      audioUrl: parsed.audioUrl,
-      referer: url,
-      mode,
-    });
-  } catch {
-    return null;
+    return {
+      configured: true,
+      result: buildResult({
+        platform,
+        sourceUrl: url,
+        title: parsed.title || `Video ${fallbackAuthor}`,
+        author: parsed.author || fallbackAuthor,
+        durationSec: parsed.durationSec,
+        thumbnailUrl: parsed.thumbnailUrl,
+        hdUrl: parsed.hdUrl,
+        sdUrl: parsed.sdUrl,
+        audioUrl: parsed.audioUrl,
+        referer: url,
+        mode,
+      }),
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      configured: true,
+      result: null,
+      diagnostic: isTimeout
+        ? 'Koneksi ke RapidAPI terlalu lama (timeout). Coba tekan Ambil Video sekali lagi.'
+        : 'Gagal terhubung ke server RapidAPI. Coba beberapa saat lagi.',
+    };
   }
 }
 
@@ -598,27 +673,35 @@ export async function extractVideoInfo(
     }
 
     const rapidTik = await tryRapidApi(url, platform, mode);
-    if (rapidTik) return rapidTik;
+    if (rapidTik.result) return rapidTik.result;
 
     throw new ExtractionError(
       'Video TikTok ini belum bisa diambil saat ini.',
-      'Pastikan akun pemilik video tidak dikunci (privat), lalu coba salin ulang link dari tombol Bagikan.'
+      rapidTik.diagnostic ||
+        'Pastikan akun pemilik video tidak dikunci (privat), lalu coba salin ulang link dari tombol Bagikan.'
     );
   }
 
   // 3. For IG / FB / YT Shorts, prefer RapidAPI (if configured) before scraping fallback
-  const rapidResult = await tryRapidApi(url, platform, mode);
-  if (rapidResult) return rapidResult;
+  const rapidAttempt = await tryRapidApi(url, platform, mode);
+  if (rapidAttempt.result) return rapidAttempt.result;
 
   // 4. Facebook / Instagram public metadata & stream extractor
   if (platform === 'facebook' || platform === 'instagram') {
     try {
-      const ogResult = await extractOpenGraphMedia(url, platform, mode);
+      const ogResult = await extractOpenGraphMedia(cleanTrackingParams(url, platform), platform, mode);
       if (ogResult) return ogResult;
     } catch {
       // Fall through to helpful error below
     }
     const label = platform === 'facebook' ? 'Facebook' : 'Instagram';
+    if (rapidAttempt.configured) {
+      throw new ExtractionError(
+        `Video ${label} ini belum berhasil diambil.`,
+        rapidAttempt.diagnostic ||
+          `Pastikan link ${label} bersifat publik dan tidak dibatasi login.`
+      );
+    }
     throw new ExtractionError(
       `Video ${label} ini sedang dilindungi atau membutuhkan akses masuk.`,
       `Pastikan video ${label} bersifat publik. Jika masih belum bisa, admin dapat menambahkan RAPIDAPI_KEY di pengaturan Environment variables Netlify agar semua platform bisa diambil.`
@@ -626,6 +709,13 @@ export async function extractVideoInfo(
   }
 
   // 5. YouTube Shorts requires RapidAPI or Cobalt resolver
+  if (rapidAttempt.configured) {
+    throw new ExtractionError(
+      'Video YouTube Shorts belum berhasil diambil.',
+      rapidAttempt.diagnostic ||
+        'Coba salin ulang link YouTube Shorts publik lalu tekan Ambil Video kembali.'
+    );
+  }
   throw new ExtractionError(
     'YouTube Shorts membutuhkan kunci layanan pengambil video (RAPIDAPI_KEY atau COBALT_API_URL).',
     'Tambahkan RAPIDAPI_KEY di pengaturan Environment variables Netlify agar YouTube Shorts bisa langsung diunduh HD.'

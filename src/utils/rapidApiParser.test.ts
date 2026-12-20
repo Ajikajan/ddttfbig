@@ -59,3 +59,40 @@ test('parseRapidApiPayload handles download_url flat format and rejects unsafe U
   });
   assert.equal(failed, null);
 });
+
+test('parseRapidApiPayload unwraps nested data envelope from Instagram Reels response', () => {
+  const nested = parseRapidApiPayload({
+    status: 'success',
+    code: 200,
+    data: {
+      type: 'reel',
+      title: 'Resep Sambal Bajak Rumahan',
+      duration: 30.5,
+      thumbnail: 'https://cdn.example.com/ig-thumb.jpg',
+      author: { username: 'dapur_rumah', full_name: 'Dapur Rumah' },
+      medias: [
+        {
+          url: 'https://cdn.example.com/ig-reel-720.mp4',
+          quality: '720p',
+          extension: 'mp4',
+          video_available: true,
+          audio_available: true,
+        },
+        {
+          url: 'https://cdn.example.com/ig-reel-audio.mp3',
+          quality: 'audio',
+          extension: 'mp3',
+          video_available: false,
+          audio_available: true,
+        },
+      ],
+    },
+  });
+
+  assert.ok(nested);
+  assert.equal(nested.title, 'Resep Sambal Bajak Rumahan');
+  assert.equal(nested.author, 'Dapur Rumah');
+  assert.equal(nested.durationSec, 30.5);
+  assert.equal(nested.hdUrl, 'https://cdn.example.com/ig-reel-720.mp4');
+  assert.equal(nested.audioUrl, 'https://cdn.example.com/ig-reel-audio.mp3');
+});
