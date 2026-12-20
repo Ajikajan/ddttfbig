@@ -1,0 +1,6 @@
+{
+  "name": "Simpan Video",
+  "description": "Unduh video Facebook, Instagram, TikTok, dan YouTube Shorts dengan kualitas HD tanpa watermark. Tampilan sederhana dan mudah digunakan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

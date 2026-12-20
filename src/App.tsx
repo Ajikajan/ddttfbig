@@ -1,0 +1,324 @@
+import { useEffect, useRef, useState } from 'react';
+import { Header } from './components/Header.tsx';
+import { DownloaderCard } from './components/DownloaderCard.tsx';
+import { PlatformGuide } from './components/PlatformGuide.tsx';
+import { HistorySection } from './components/HistorySection.tsx';
+import { HelpSection } from './components/HelpSection.tsx';
+import type { ExtractedVideoResult, VideoFormatOption } from './types/video.ts';
+import {
+  extractFirstUrl,
+  isSafeHttpUrl,
+  parseVideoUrl,
+  sanitizeFilename,
+} from './utils/videoUrl.ts';
+import {
+  HISTORY_STORAGE_KEY,
+  LARGE_TEXT_STORAGE_KEY,
+  addHistoryItem,
+  parseStoredHistory,
+  removeHistoryItem,
+} from './utils/history.ts';
+import type { HistoryItem } from './utils/history.ts';
+
+const HERO_IMAGE = '/src/assets/images/hero_dad_phone_1797756635311.jpg';
+const GUIDE_IMAGE = '/src/assets/images/guide_download_visual_1797756631850.jpg';
+
+export default function App() {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const [urlValue, setUrlValue] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
+  const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
+  const [result, setResult] = useState<ExtractedVideoResult | null>(null);
+  const [heroImageFailed, setHeroImageFailed] = useState(false);
+
+  const [largeText, setLargeText] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LARGE_TEXT_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const [history, setHistory] = useState<HistoryItem[]>(() => {
+    try {
+      return parseStoredHistory(localStorage.getItem(HISTORY_STORAGE_KEY));
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('text-large', largeText);
+    try {
+      localStorage.setItem(LARGE_TEXT_STORAGE_KEY, largeText ? '1' : '0');
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [largeText]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [history]);
+
+  const handleJumpToDownloader = () => {
+    const target = document.getElementById('unduh');
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 200);
+  };
+
+  const handleUrlChange = (value: string) => {
+    setUrlValue(value);
+    setError(null);
+    setClipboardMessage(null);
+  };
+
+  const handleClear = () => {
+    setUrlValue('');
+    setError(null);
+    setClipboardMessage(null);
+    inputRef.current?.focus();
+  };
+
+  const handlePasteFromClipboard = async () => {
+    setError(null);
+    setClipboardMessage(null);
+    if (!navigator.clipboard?.readText) {
+      setClipboardMessage('Tekan lama pada kotak di atas lalu pilih Tempel.');
+      inputRef.current?.focus();
+      return;
+    }
+
+    try {
+      const text = await navigator.clipboard.readText();
+      const extracted = extractFirstUrl(text);
+      if (!extracted) {
+        setClipboardMessage('Belum ada link yang tersalin. Salin dulu dari TikTok, IG, FB, atau YT.');
+        return;
+      }
+      setUrlValue(extracted);
+      setClipboardMessage('Link berhasil ditempel. Silakan tekan Ambil Video.');
+    } catch {
+      setClipboardMessage('Browser membatasi tempel otomatis. Tekan lama kotak lalu pilih Tempel.');
+      inputRef.current?.focus();
+    }
+  };
+
+  const handleExtract = async (rawInput: string) => {
+    setClipboardMessage(null);
+    const parsed = parseVideoUrl(rawInput);
+
+    if (!parsed.valid || !parsed.platform) {
+      setResult(null);
+      setError({
+        message: parsed.error || 'Link video tidak valid.',
+        hint: 'Contoh yang benar: link video dari tombol Bagikan → Salin Tautan di TikTok, Instagram, Facebook, atau YouTube Shorts.',
+      });
+      return;
+    }
+
+    setUrlValue(parsed.normalizedUrl);
+    setError(null);
+    setResult(null);
+    setIsLoading(true);
+
+    try {
+      const response = await fetch('/api/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: parsed.normalizedUrl }),
+      });
+
+      const payload = (await response.json().catch(() => null)) as
+        | (ExtractedVideoResult & { error?: string; hint?: string })
+        | null;
+
+      if (!response.ok || !payload || !Array.isArray(payload.formats) || payload.formats.length === 0) {
+        setError({
+          message: payload?.error || 'Maaf, video ini belum bisa diambil saat ini.',
+          hint:
+            payload?.hint ||
+            'Pastikan video tidak dikunci (privat), lalu coba salin ulang link dari aplikasinya.',
+        });
+        return;
+      }
+
+      setResult(payload);
+    } catch {
+      setError({
+        message: 'Koneksi ke server sedang terganggu.',
+        hint: 'Periksa jaringan internet Bapak lalu tekan tombol Ambil Video sekali lagi.',
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDownloadOption = (format: VideoFormatOption) => {
+    if (!result) return;
+    const isProxyPath = format.downloadPath.startsWith('/api/download/');
+    const isDirectAllowed = Boolean(format.directDownload) && isSafeHttpUrl(format.downloadPath);
+    if (!isProxyPath && !isDirectAllowed) return;
+
+    const anchor = document.createElement('a');
+    anchor.href = format.downloadPath;
+    anchor.download = sanitizeFilename(
+      `${result.title}-${format.kind}`,
+      result.platform,
+      format.ext
+    );
+    if (isDirectAllowed) {
+      anchor.target = '_blank';
+    }
+    anchor.rel = 'noopener noreferrer';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+
+    const entry: HistoryItem = {
+      id: `${result.id}-${format.id}-${Date.now()}`,
+      platform: result.platform,
+      title: result.title,
+      author: result.author,
+      sourceUrl: result.sourceUrl,
+      qualityLabel: format.label,
+      formatExt: format.ext,
+      durationSec: result.durationSec,
+      downloadedAt: Date.now(),
+    };
+    setHistory((prev) => addHistoryItem(prev, entry));
+  };
+
+  const handleReuseLink = (sourceUrl: string) => {
+    setUrlValue(sourceUrl);
+    setError(null);
+    setClipboardMessage('Link dimasukkan kembali. Tekan Ambil Video untuk mengunduh ulang.');
+    handleJumpToDownloader();
+  };
+
+  const handleDeleteHistory = (id: string) => {
+    setHistory((prev) => removeHistoryItem(prev, id));
+  };
+
+  const handleClearHistory = () => {
+    setHistory([]);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex flex-col">
+      <Header onJumpToDownloader={handleJumpToDownloader} />
+
+      <main className="flex-1">
+        <section
+          id="unduh"
+          className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-14 lg:pt-12 lg:pb-20"
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+            <div className="lg:col-span-7 flex flex-col justify-center">
+              <p className="text-sm font-medium text-slate-600">
+                TikTok · Instagram · Facebook · YouTube Shorts
+              </p>
+              <h1 className="mt-2.5 text-3xl sm:text-4xl lg:text-[2.65rem] font-extrabold text-slate-900 tracking-tight leading-[1.12]">
+                Simpan Video Favorit Tanpa Watermark
+              </h1>
+              <p className="mt-3 text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
+                Cukup salin link lalu tempel di bawah. Tampilan bersih, huruf jelas, dan siap disimpan dalam kualitas HD.
+              </p>
+
+              <div className="mt-6">
+                <DownloaderCard
+                  urlValue={urlValue}
+                  onUrlChange={handleUrlChange}
+                  onSubmit={handleExtract}
+                  onClear={handleClear}
+                  isLoading={isLoading}
+                  error={error}
+                  clipboardMessage={clipboardMessage}
+                  onPasteFromClipboard={handlePasteFromClipboard}
+                  result={result}
+                  onDownloadOption={handleDownloadOption}
+                  onResetResult={() => {
+                    setResult(null);
+                    setUrlValue('');
+                    setError(null);
+                    inputRef.current?.focus();
+                  }}
+                  largeText={largeText}
+                  onToggleLargeText={() => setLargeText((prev) => !prev)}
+                  inputRef={inputRef}
+                />
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500">
+                <span>Tanpa daftar akun</span>
+                <span aria-hidden="true">·</span>
+                <span>Kualitas HD jernih</span>
+                <span aria-hidden="true">·</span>
+                <span>Aman untuk HP &amp; komputer</span>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 lg:sticky lg:top-24">
+              <div className="rounded-2xl overflow-hidden bg-slate-200 border border-slate-200/80 shadow-sm aspect-[4/3] lg:aspect-[4/4.2] lg:max-h-[520px] w-full relative">
+                {!heroImageFailed ? (
+                  <img
+                    src={HERO_IMAGE}
+                    alt="Seorang ayah tersenyum sambil menonton video di ponsel"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImageFailed(true)}
+                    className="w-full h-full object-cover object-top"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-[#CCFBF1] via-slate-100 to-slate-200 flex items-center justify-center p-8 text-center">
+                    <p className="text-lg font-bold text-slate-800">
+                      Mudah digunakan kapan saja di HP maupun komputer.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <PlatformGuide guideImageSrc={GUIDE_IMAGE} />
+
+        <HistorySection
+          items={history}
+          onReuseLink={handleReuseLink}
+          onDeleteItem={handleDeleteHistory}
+          onClearAll={handleClearHistory}
+        />
+
+        <HelpSection />
+      </main>
+
+      <footer className="border-t border-slate-200/80 bg-white">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-600">
+          <p className="font-semibold text-slate-900">Simpan Video</p>
+          <div className="flex items-center gap-6">
+            <a href="#unduh" className="hover:text-slate-900 transition-colors">
+              Unduh
+            </a>
+            <a href="#cara-pakai" className="hover:text-slate-900 transition-colors">
+              Cara Pakai
+            </a>
+            <a href="#riwayat" className="hover:text-slate-900 transition-colors">
+              Riwayat
+            </a>
+            <a href="#bantuan" className="hover:text-slate-900 transition-colors">
+              Bantuan
+            </a>
+          </div>
+          <p className="text-slate-500">Hanya untuk penggunaan pribadi</p>
+        </div>
+      </footer>
+    </div>
+  );
+}
