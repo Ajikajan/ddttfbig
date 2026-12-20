@@ -141,3 +141,22 @@ test('parseRapidApiPayload maps 3+ video resolutions into HD, Standar, and Hemat
   assert.equal(res.saverUrl, 'https://cdn.example.com/360.mp4');
   assert.equal(res.audioUrl, 'https://cdn.example.com/suara.mp3');
 });
+
+test('parseRapidApiPayload keeps mp4 video even when is_audio is true', () => {
+  const res = parseRapidApiPayload({
+    title: 'Kaget gk tuh',
+    medias: [
+      {
+        url: 'https://cdn.example.com/reel-video.mp4',
+        extension: 'mp4',
+        type: 'video',
+        quality: '720p',
+        is_audio: true,
+      },
+    ],
+  });
+
+  assert.ok(res);
+  assert.equal(res.hdUrl, 'https://cdn.example.com/reel-video.mp4');
+  assert.equal(res.audioUrl, null);
+});

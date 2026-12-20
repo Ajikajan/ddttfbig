@@ -698,6 +698,10 @@ async function tryRapidApi(
         audioUrl: parsed.audioUrl,
         audioExt: parsed.audioExt,
         audioSize: parsed.audioSizeBytes,
+        note:
+          !parsed.hd && !parsed.sd && !parsed.saver && parsed.rawMediaSummary
+            ? `Info format dari API: ${parsed.rawMediaSummary}`
+            : undefined,
         referer: url,
         mode,
       }),

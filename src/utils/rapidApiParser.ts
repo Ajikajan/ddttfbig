@@ -23,6 +23,8 @@ export interface ParsedRapidMedia {
   hdUrl: string | null;
   sdUrl: string | null;
   saverUrl: string | null;
+  // Secret-safe metadata summary when zero video items were matched
+  rawMediaSummary?: string;
 }
 
 interface RawMediaItem {
@@ -193,18 +195,26 @@ function isAudioOnlyEntry(
   const audioExts = new Set(['mp3', 'm4a', 'ogg', 'wav', 'aac', 'opus', 'flac']);
   const videoExts = new Set(['mp4', 'mov', 'webm', 'mkv']);
 
-  if (item.is_audio === true) return true;
   if (audioExts.has(extStr)) return true;
   if (mimeStr.startsWith('audio/')) return true;
-  if (typeStr === 'audio') return true;
 
   const qLower = qualityStr.toLowerCase();
-  const hasVideoHint =
+  const hasExplicitVideoMarker =
     typeStr === 'video' ||
     typeStr === 'reel' ||
     videoExts.has(extStr) ||
     mimeStr.startsWith('video/') ||
-    /\.mp4(\?|$)/i.test(rawUrl) ||
+    /\.mp4(\?|$)/i.test(rawUrl);
+
+  // Some APIs set is_audio:true or video_available:false on video MP4 items that contain audio
+  if (hasExplicitVideoMarker) {
+    return false;
+  }
+
+  if (typeStr === 'audio') return true;
+  if (item.is_audio === true) return true;
+
+  const hasVideoHint =
     /\b(1080|720|540|480|360|240)p?\b/.test(qLower) ||
     qLower.includes('hd') ||
     qLower.includes('sd') ||
@@ -215,7 +225,6 @@ function isAudioOnlyEntry(
     return false;
   }
 
-  // Only fall back to video_available === false when there are NO video hints at all
   if (qLower.includes('audio') || qLower.includes('mp3') || item.video_available === false) {
     return true;
   }
@@ -277,6 +286,7 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
   let audioUrl: string | null = null;
   let audioSizeBytes: number | null = null;
   let audioExt = 'mp3';
+  const summaryParts: string[] = [];
 
   const listCandidate = Array.isArray(data.medias)
     ? data.medias
@@ -331,6 +341,16 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
             : typeof entry.resolution === 'string'
               ? entry.resolution
               : '';
+
+      if (summaryParts.length < 6) {
+        const flags: string[] = [];
+        if (entry.is_audio === true) flags.push('is_audio=true');
+        if (entry.video_available === false) flags.push('video=false');
+        if (entry.audio_available === false) flags.push('audio=false');
+        summaryParts.push(
+          `${typeStr || '-'}/${extStr || '-'}/${qualityStr.slice(0, 16) || '-'}${flags.length ? `(${flags.join(',')})` : ''}`
+        );
+      }
 
       if (isImageOnlyEntry(typeStr, extStr, mimeStr, rawUrl)) {
         continue;
@@ -452,6 +472,11 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
 
   if (!hd && !sd && !saver && !audioUrl) return null;
 
+  const rawMediaSummary =
+    !hd && !sd && !saver && summaryParts.length > 0
+      ? summaryParts.join(', ')
+      : undefined;
+
   return {
     title,
     author,
@@ -467,5 +492,6 @@ export function parseRapidApiPayload(payload: unknown): ParsedRapidMedia | null 
     sdUrl: sd && (!hd || sd.url !== hd.url) ? sd.url : null,
     saverUrl:
       saver && (!hd || saver.url !== hd.url) && (!sd || saver.url !== sd.url) ? saver.url : null,
+    rawMediaSummary,
   };
 }
