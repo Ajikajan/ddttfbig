@@ -128,6 +128,7 @@ export default function App() {
     setError(null);
     setResult(null);
     setDownloadState(null);
+    setSavedFile(null);
     setIsLoading(true);
 
     try {
@@ -167,6 +168,29 @@ export default function App() {
     status: 'downloading' | 'saved' | 'opened' | 'error';
     progress: number | null;
   } | null>(null);
+  const [savedFile, setSavedFile] = useState<{ formatId: string; file: File } | null>(null);
+
+  const canShareToGallery = (() => {
+    if (!savedFile || downloadState?.status !== 'saved') return false;
+    if (savedFile.formatId !== downloadState.formatId) return false;
+    try {
+      return typeof navigator !== 'undefined' && Boolean(navigator.canShare?.({ files: [savedFile.file] }));
+    } catch {
+      return false;
+    }
+  })();
+
+  const handleShareToGallery = async () => {
+    if (!savedFile || !navigator.share) return;
+    try {
+      await navigator.share({
+        files: [savedFile.file],
+        title: result?.title || 'Simpan Video',
+      });
+    } catch {
+      // User dismissed share sheet or browser cancelled
+    }
+  };
 
   const triggerAnchorDownload = (
     href: string,
@@ -188,9 +212,13 @@ export default function App() {
 
   const handleDownloadOption = async (format: VideoFormatOption) => {
     if (!result) return;
-    const isProxyPath = format.downloadPath.startsWith('/api/download/');
+    const isExpressProxy = format.downloadPath.startsWith('/api/download/');
+    const signedProxyPath =
+      format.proxyDownloadPath && format.proxyDownloadPath.startsWith('/api/download?')
+        ? format.proxyDownloadPath
+        : null;
     const isDirectAllowed = Boolean(format.directDownload) && isSafeHttpUrl(format.downloadPath);
-    if (!isProxyPath && !isDirectAllowed) return;
+    if (!isExpressProxy && !signedProxyPath && !isDirectAllowed) return;
 
     const filename = sanitizeFilename(
       `${result.title}-${format.kind}`,
@@ -214,67 +242,99 @@ export default function App() {
     };
 
     // Express server proxy already returns Content-Disposition: attachment
-    if (isProxyPath) {
+    if (isExpressProxy) {
+      setSavedFile(null);
       triggerAnchorDownload(format.downloadPath, filename, false);
       setDownloadState({ formatId: format.id, status: 'saved', progress: 100 });
       recordHistory();
       return;
     }
 
-    // Netlify direct mode: try browser fetch -> Blob so the file saves directly to Downloads/Gallery
+    // Netlify direct mode: prefer same-origin HMAC-signed streaming proxy first (zero CORS), then direct CDN fetch
+    const candidates: string[] = [];
+    if (signedProxyPath) candidates.push(signedProxyPath);
+    if (isDirectAllowed) candidates.push(format.downloadPath);
+
+    setSavedFile(null);
     setDownloadState({ formatId: format.id, status: 'downloading', progress: 0 });
-    try {
-      const response = await fetch(format.downloadPath, {
-        referrerPolicy: 'no-referrer',
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
+    const defaultMime = format.kind === 'audio' ? 'audio/mpeg' : 'video/mp4';
 
-      const contentLengthHeader = response.headers.get('content-length');
-      const totalBytes =
-        contentLengthHeader && /^\d+$/.test(contentLengthHeader)
-          ? Number(contentLengthHeader)
-          : format.sizeBytes && format.sizeBytes > 0
-            ? format.sizeBytes
-            : 0;
+    for (const candidateUrl of candidates) {
+      try {
+        const isSameOriginProxy = candidateUrl.startsWith('/api/download?');
+        const response = await fetch(
+          candidateUrl,
+          isSameOriginProxy ? undefined : { referrerPolicy: 'no-referrer' }
+        );
+        if (!response.ok) continue;
 
-      let blob: Blob;
-      const mimeType = format.kind === 'audio' ? 'audio/mpeg' : 'video/mp4';
+        const rawContentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (rawContentType.startsWith('text/') || rawContentType.includes('json')) {
+          continue;
+        }
 
-      if (response.body) {
-        const reader = response.body.getReader();
-        const chunks: BlobPart[] = [];
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.byteLength;
-            if (totalBytes > 0) {
-              const pct = Math.min(99, Math.round((received / totalBytes) * 100));
-              setDownloadState({ formatId: format.id, status: 'downloading', progress: pct });
+        const contentLengthHeader = response.headers.get('content-length');
+        const totalBytes =
+          contentLengthHeader && /^\d+$/.test(contentLengthHeader)
+            ? Number(contentLengthHeader)
+            : format.sizeBytes && format.sizeBytes > 0
+              ? format.sizeBytes
+              : 0;
+
+        const mimeType =
+          rawContentType.startsWith('video/') || rawContentType.startsWith('audio/')
+            ? rawContentType
+            : defaultMime;
+
+        let blob: Blob;
+        if (response.body) {
+          const reader = response.body.getReader();
+          const chunks: BlobPart[] = [];
+          let received = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              if (totalBytes > 0) {
+                const pct = Math.min(99, Math.round((received / totalBytes) * 100));
+                setDownloadState({ formatId: format.id, status: 'downloading', progress: pct });
+              }
             }
           }
+          blob = new Blob(chunks, { type: mimeType });
+        } else {
+          const rawBlob = await response.blob();
+          blob = new Blob([rawBlob], { type: mimeType });
         }
-        blob = new Blob(chunks, { type: mimeType });
-      } else {
-        const rawBlob = await response.blob();
-        blob = new Blob([rawBlob], { type: mimeType });
-      }
 
-      const blobUrl = URL.createObjectURL(blob);
-      triggerAnchorDownload(blobUrl, filename, false);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-      setDownloadState({ formatId: format.id, status: 'saved', progress: 100 });
-      recordHistory();
-    } catch {
-      // Fallback if the source CDN blocks browser CORS fetch
-      triggerAnchorDownload(format.downloadPath, filename, true);
-      setDownloadState({ formatId: format.id, status: 'opened', progress: null });
-      recordHistory();
+        if (blob.size === 0) continue;
+
+        const blobUrl = URL.createObjectURL(blob);
+        triggerAnchorDownload(blobUrl, filename, false);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+
+        try {
+          const file = new File([blob], filename, { type: mimeType });
+          setSavedFile({ formatId: format.id, file });
+        } catch {
+          setSavedFile(null);
+        }
+
+        setDownloadState({ formatId: format.id, status: 'saved', progress: 100 });
+        recordHistory();
+        return;
+      } catch {
+        // Try next candidate URL
+      }
     }
+
+    // Fallback if both proxy streaming and direct CDN fetch failed (e.g., gigantic file + strict CORS)
+    const fallbackUrl = isDirectAllowed ? format.downloadPath : signedProxyPath!;
+    triggerAnchorDownload(fallbackUrl, filename, true);
+    setDownloadState({ formatId: format.id, status: 'opened', progress: null });
+    recordHistory();
   };
 
   const handleReuseLink = (sourceUrl: string) => {
@@ -329,10 +389,13 @@ export default function App() {
                   onResetResult={() => {
                     setResult(null);
                     setDownloadState(null);
+                    setSavedFile(null);
                     setUrlValue('');
                     setError(null);
                     inputRef.current?.focus();
                   }}
+                  canShareToGallery={canShareToGallery}
+                  onShareToGallery={handleShareToGallery}
                   largeText={largeText}
                   onToggleLargeText={() => setLargeText((prev) => !prev)}
                   inputRef={inputRef}

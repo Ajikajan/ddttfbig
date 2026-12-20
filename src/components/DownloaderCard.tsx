@@ -32,6 +32,8 @@ interface DownloaderCardProps {
   } | null;
   onDownloadOption: (format: VideoFormatOption) => void;
   onResetResult: () => void;
+  canShareToGallery?: boolean;
+  onShareToGallery?: () => void;
   largeText: boolean;
   onToggleLargeText: () => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
@@ -50,6 +52,8 @@ export function DownloaderCard({
   downloadState,
   onDownloadOption,
   onResetResult,
+  canShareToGallery,
+  onShareToGallery,
   largeText,
   onToggleLargeText,
   inputRef,
@@ -190,6 +194,8 @@ export function DownloaderCard({
           downloadState={downloadState}
           onDownloadOption={onDownloadOption}
           onReset={onResetResult}
+          canShareToGallery={canShareToGallery}
+          onShareToGallery={onShareToGallery}
         />
       )}
     </div>

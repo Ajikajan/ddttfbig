@@ -11,6 +11,7 @@ export interface VideoFormatOption {
   sizeBytes: number | null;
   watermarkFree: boolean;
   downloadPath: string;
+  proxyDownloadPath?: string;
   directDownload?: boolean;
 }
 

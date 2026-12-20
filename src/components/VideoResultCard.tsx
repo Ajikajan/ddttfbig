@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Film, Music, CheckCircle2, RotateCcw, Loader2 } from 'lucide-react';
+import { Download, Film, Music, CheckCircle2, RotateCcw, Loader2, Share2 } from 'lucide-react';
 import type { ExtractedVideoResult, VideoFormatOption } from '../types/video.ts';
 import {
   PLATFORM_DETAILS,
@@ -18,6 +18,8 @@ interface VideoResultCardProps {
   downloadState: DownloadState | null;
   onDownloadOption: (format: VideoFormatOption) => void;
   onReset: () => void;
+  canShareToGallery?: boolean;
+  onShareToGallery?: () => void;
 }
 
 export function VideoResultCard({
@@ -25,6 +27,8 @@ export function VideoResultCard({
   downloadState,
   onDownloadOption,
   onReset,
+  canShareToGallery = false,
+  onShareToGallery,
 }: VideoResultCardProps) {
   const [thumbFailed, setThumbFailed] = useState(false);
 
@@ -152,15 +156,29 @@ export function VideoResultCard({
       </div>
 
       {downloadState?.status === 'saved' && (
-        <p
-          role="status"
-          className="mt-3 text-sm font-medium text-[#0F766E] flex items-start gap-2"
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span>
-            File berhasil disimpan. Di Android cek folder Unduhan / Galeri; di iPhone buka aplikasi File → Unduhan.
-          </span>
-        </p>
+        <div className="mt-3 space-y-2.5">
+          <p
+            role="status"
+            className="text-sm font-medium text-[#0F766E] flex items-start gap-2"
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              {canShareToGallery && onShareToGallery
+                ? 'File berhasil disimpan. Di Android cek folder Unduhan / Galeri; di iPhone tekan tombol di bawah untuk langsung simpan ke Foto.'
+                : 'File berhasil disimpan. Di Android cek folder Unduhan / Galeri; di iPhone buka aplikasi File → Unduhan.'}
+            </span>
+          </p>
+          {canShareToGallery && onShareToGallery && (
+            <button
+              type="button"
+              onClick={onShareToGallery}
+              className="w-full sm:w-auto min-h-[46px] px-4 py-2.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-[#0F766E]/25 text-[#0F766E] text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+            >
+              <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Simpan ke Galeri / Foto</span>
+            </button>
+          )}
+        </div>
       )}
 
       {downloadState?.status === 'opened' && (

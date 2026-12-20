@@ -9,6 +9,7 @@ import {
 } from '../src/utils/videoUrl.ts';
 import type { ExtractedVideoResult, VideoFormatOption } from '../src/types/video.ts';
 import { parseRapidApiPayload } from '../src/utils/rapidApiParser.ts';
+import { createSignedDownloadPath } from './signedDownload.ts';
 
 export interface StoredMediaEntry {
   url: string;
@@ -219,6 +220,17 @@ function buildResult(params: {
 
   if (params.hdUrl && isSafeHttpUrl(params.hdUrl)) {
     const ext = params.hdExt || 'mp4';
+    const proxyDownloadPath =
+      mode === 'direct'
+        ? createSignedDownloadPath({
+            url: params.hdUrl,
+            title: `${title}-HD`,
+            platform: params.platform,
+            ext,
+            kind: 'video',
+            referer: params.referer,
+          }) ?? undefined
+        : undefined;
     const downloadPath =
       mode === 'direct'
         ? params.hdUrl
@@ -239,12 +251,24 @@ function buildResult(params: {
       sizeBytes: params.hdSize ?? null,
       watermarkFree: true,
       downloadPath,
+      proxyDownloadPath,
       directDownload: mode === 'direct',
     });
   }
 
   if (params.sdUrl && isSafeHttpUrl(params.sdUrl)) {
     const ext = params.sdExt || 'mp4';
+    const proxyDownloadPath =
+      mode === 'direct'
+        ? createSignedDownloadPath({
+            url: params.sdUrl,
+            title: `${title}-Standar`,
+            platform: params.platform,
+            ext,
+            kind: 'video',
+            referer: params.referer,
+          }) ?? undefined
+        : undefined;
     const downloadPath =
       mode === 'direct'
         ? params.sdUrl
@@ -265,12 +289,24 @@ function buildResult(params: {
       sizeBytes: params.sdSize ?? null,
       watermarkFree: true,
       downloadPath,
+      proxyDownloadPath,
       directDownload: mode === 'direct',
     });
   }
 
   if (params.saverUrl && isSafeHttpUrl(params.saverUrl)) {
     const ext = params.saverExt || 'mp4';
+    const proxyDownloadPath =
+      mode === 'direct'
+        ? createSignedDownloadPath({
+            url: params.saverUrl,
+            title: `${title}-Hemat`,
+            platform: params.platform,
+            ext,
+            kind: 'video',
+            referer: params.referer,
+          }) ?? undefined
+        : undefined;
     const downloadPath =
       mode === 'direct'
         ? params.saverUrl
@@ -291,12 +327,24 @@ function buildResult(params: {
       sizeBytes: params.saverSize ?? null,
       watermarkFree: true,
       downloadPath,
+      proxyDownloadPath,
       directDownload: mode === 'direct',
     });
   }
 
   if (params.audioUrl && isSafeHttpUrl(params.audioUrl)) {
     const ext = params.audioExt || 'mp3';
+    const proxyDownloadPath =
+      mode === 'direct'
+        ? createSignedDownloadPath({
+            url: params.audioUrl,
+            title,
+            platform: params.platform,
+            ext,
+            kind: 'audio',
+            referer: params.referer,
+          }) ?? undefined
+        : undefined;
     const downloadPath =
       mode === 'direct'
         ? params.audioUrl
@@ -316,6 +364,7 @@ function buildResult(params: {
       sizeBytes: params.audioSize ?? null,
       watermarkFree: true,
       downloadPath,
+      proxyDownloadPath,
       directDownload: mode === 'direct',
     });
   }
