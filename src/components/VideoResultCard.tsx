@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Film, Music, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Download, Film, Music, CheckCircle2, RotateCcw, Loader2 } from 'lucide-react';
 import type { ExtractedVideoResult, VideoFormatOption } from '../types/video.ts';
 import {
   PLATFORM_DETAILS,
@@ -7,27 +7,30 @@ import {
   formatDuration,
 } from '../utils/videoUrl.ts';
 
+export interface DownloadState {
+  formatId: string;
+  status: 'downloading' | 'saved' | 'opened' | 'error';
+  progress: number | null;
+}
+
 interface VideoResultCardProps {
   result: ExtractedVideoResult;
+  downloadState: DownloadState | null;
   onDownloadOption: (format: VideoFormatOption) => void;
   onReset: () => void;
 }
 
 export function VideoResultCard({
   result,
+  downloadState,
   onDownloadOption,
   onReset,
 }: VideoResultCardProps) {
   const [thumbFailed, setThumbFailed] = useState(false);
-  const [startedFormatId, setStartedFormatId] = useState<string | null>(null);
 
   const platformName = PLATFORM_DETAILS[result.platform].name;
   const durationText = formatDuration(result.durationSec);
-
-  const handleTrigger = (format: VideoFormatOption) => {
-    setStartedFormatId(format.id);
-    onDownloadOption(format);
-  };
+  const isBusy = downloadState?.status === 'downloading';
 
   return (
     <div
@@ -79,20 +82,33 @@ export function VideoResultCard({
 
         {result.formats.map((format) => {
           const isPrimary = format.kind === 'hd';
-          const isStarted = startedFormatId === format.id;
+          const isThisActive = downloadState?.formatId === format.id;
+          const isThisDownloading = isThisActive && downloadState?.status === 'downloading';
+          const isThisSaved = isThisActive && downloadState?.status === 'saved';
           const sizeLabel = formatBytes(format.sizeBytes);
           const Icon = format.kind === 'audio' ? Music : Download;
+
+          let buttonTitle = format.label;
+          if (isThisDownloading) {
+            buttonTitle =
+              downloadState?.progress && downloadState.progress > 0
+                ? `Menyimpan... ${downloadState.progress}%`
+                : 'Sedang menyimpan file...';
+          } else if (isThisSaved) {
+            buttonTitle = `Tersimpan · ${format.label}`;
+          }
 
           return (
             <button
               key={format.id}
               type="button"
-              onClick={() => handleTrigger(format)}
-              className={`w-full min-h-[56px] px-4 py-3 rounded-xl flex items-center justify-between gap-4 text-left transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E] ${
+              disabled={isBusy}
+              onClick={() => onDownloadOption(format)}
+              className={`w-full min-h-[56px] px-4 py-3 rounded-xl flex items-center justify-between gap-4 text-left transition-all cursor-pointer disabled:cursor-wait focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E] ${
                 isPrimary
                   ? 'bg-[#0F766E] hover:bg-[#115E59] text-white'
                   : 'bg-slate-100 hover:bg-slate-200/80 text-slate-900'
-              }`}
+              } ${isBusy && !isThisDownloading ? 'opacity-60' : ''}`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <span
@@ -100,15 +116,17 @@ export function VideoResultCard({
                     isPrimary ? 'bg-white/15 text-white' : 'bg-white text-[#0F766E]'
                   }`}
                 >
-                  {isStarted ? (
+                  {isThisDownloading ? (
+                    <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                  ) : isThisSaved ? (
                     <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
                   ) : (
                     <Icon className="w-5 h-5" aria-hidden="true" />
                   )}
                 </span>
                 <div className="min-w-0">
-                  <div className="text-base font-bold leading-tight truncate">
-                    {isStarted ? `Mengunduh ${format.label}...` : format.label}
+                  <div className="text-base font-bold leading-tight truncate tabular-nums">
+                    {buttonTitle}
                   </div>
                   <div
                     className={`text-sm mt-0.5 truncate ${
@@ -133,16 +151,26 @@ export function VideoResultCard({
         })}
       </div>
 
-      {startedFormatId && (
+      {downloadState?.status === 'saved' && (
         <p
           role="status"
           className="mt-3 text-sm font-medium text-[#0F766E] flex items-start gap-2"
         >
           <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>
-            {result.formats.find((f) => f.id === startedFormatId)?.directDownload
-              ? 'Video dibuka untuk disimpan. Jika terputar di tab baru, tekan titik tiga (⋮) lalu pilih Download / Simpan.'
-              : 'Unduhan dimulai. Cek folder Unduhan atau Galeri di HP Bapak.'}
+            File berhasil disimpan. Di Android cek folder Unduhan / Galeri; di iPhone buka aplikasi File → Unduhan.
+          </span>
+        </p>
+      )}
+
+      {downloadState?.status === 'opened' && (
+        <p
+          role="status"
+          className="mt-3 text-sm font-medium text-[#0F766E] flex items-start gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Sumber video tidak mengizinkan unduh otomatis, jadi dibuka di tab baru. Tekan titik tiga (⋮) lalu pilih Download / Simpan.
           </span>
         </p>
       )}

@@ -127,6 +127,7 @@ export default function App() {
     setUrlValue(parsed.normalizedUrl);
     setError(null);
     setResult(null);
+    setDownloadState(null);
     setIsLoading(true);
 
     try {
@@ -161,39 +162,119 @@ export default function App() {
     }
   };
 
-  const handleDownloadOption = (format: VideoFormatOption) => {
-    if (!result) return;
-    const isProxyPath = format.downloadPath.startsWith('/api/download/');
-    const isDirectAllowed = Boolean(format.directDownload) && isSafeHttpUrl(format.downloadPath);
-    if (!isProxyPath && !isDirectAllowed) return;
+  const [downloadState, setDownloadState] = useState<{
+    formatId: string;
+    status: 'downloading' | 'saved' | 'opened' | 'error';
+    progress: number | null;
+  } | null>(null);
 
+  const triggerAnchorDownload = (
+    href: string,
+    filename: string,
+    openInNewTab = false
+  ) => {
     const anchor = document.createElement('a');
-    anchor.href = format.downloadPath;
-    anchor.download = sanitizeFilename(
-      `${result.title}-${format.kind}`,
-      result.platform,
-      format.ext
-    );
-    if (isDirectAllowed) {
+    anchor.href = href;
+    if (!openInNewTab) {
+      anchor.download = filename;
+    } else {
       anchor.target = '_blank';
     }
     anchor.rel = 'noopener noreferrer';
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+  };
 
-    const entry: HistoryItem = {
-      id: `${result.id}-${format.id}-${Date.now()}`,
-      platform: result.platform,
-      title: result.title,
-      author: result.author,
-      sourceUrl: result.sourceUrl,
-      qualityLabel: format.label,
-      formatExt: format.ext,
-      durationSec: result.durationSec,
-      downloadedAt: Date.now(),
+  const handleDownloadOption = async (format: VideoFormatOption) => {
+    if (!result) return;
+    const isProxyPath = format.downloadPath.startsWith('/api/download/');
+    const isDirectAllowed = Boolean(format.directDownload) && isSafeHttpUrl(format.downloadPath);
+    if (!isProxyPath && !isDirectAllowed) return;
+
+    const filename = sanitizeFilename(
+      `${result.title}-${format.kind}`,
+      result.platform,
+      format.ext
+    );
+
+    const recordHistory = () => {
+      const entry: HistoryItem = {
+        id: `${result.id}-${format.id}-${Date.now()}`,
+        platform: result.platform,
+        title: result.title,
+        author: result.author,
+        sourceUrl: result.sourceUrl,
+        qualityLabel: format.label,
+        formatExt: format.ext,
+        durationSec: result.durationSec,
+        downloadedAt: Date.now(),
+      };
+      setHistory((prev) => addHistoryItem(prev, entry));
     };
-    setHistory((prev) => addHistoryItem(prev, entry));
+
+    // Express server proxy already returns Content-Disposition: attachment
+    if (isProxyPath) {
+      triggerAnchorDownload(format.downloadPath, filename, false);
+      setDownloadState({ formatId: format.id, status: 'saved', progress: 100 });
+      recordHistory();
+      return;
+    }
+
+    // Netlify direct mode: try browser fetch -> Blob so the file saves directly to Downloads/Gallery
+    setDownloadState({ formatId: format.id, status: 'downloading', progress: 0 });
+    try {
+      const response = await fetch(format.downloadPath, {
+        referrerPolicy: 'no-referrer',
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const contentLengthHeader = response.headers.get('content-length');
+      const totalBytes =
+        contentLengthHeader && /^\d+$/.test(contentLengthHeader)
+          ? Number(contentLengthHeader)
+          : format.sizeBytes && format.sizeBytes > 0
+            ? format.sizeBytes
+            : 0;
+
+      let blob: Blob;
+      const mimeType = format.kind === 'audio' ? 'audio/mpeg' : 'video/mp4';
+
+      if (response.body) {
+        const reader = response.body.getReader();
+        const chunks: BlobPart[] = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            received += value.byteLength;
+            if (totalBytes > 0) {
+              const pct = Math.min(99, Math.round((received / totalBytes) * 100));
+              setDownloadState({ formatId: format.id, status: 'downloading', progress: pct });
+            }
+          }
+        }
+        blob = new Blob(chunks, { type: mimeType });
+      } else {
+        const rawBlob = await response.blob();
+        blob = new Blob([rawBlob], { type: mimeType });
+      }
+
+      const blobUrl = URL.createObjectURL(blob);
+      triggerAnchorDownload(blobUrl, filename, false);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      setDownloadState({ formatId: format.id, status: 'saved', progress: 100 });
+      recordHistory();
+    } catch {
+      // Fallback if the source CDN blocks browser CORS fetch
+      triggerAnchorDownload(format.downloadPath, filename, true);
+      setDownloadState({ formatId: format.id, status: 'opened', progress: null });
+      recordHistory();
+    }
   };
 
   const handleReuseLink = (sourceUrl: string) => {
@@ -243,9 +324,11 @@ export default function App() {
                   clipboardMessage={clipboardMessage}
                   onPasteFromClipboard={handlePasteFromClipboard}
                   result={result}
+                  downloadState={downloadState}
                   onDownloadOption={handleDownloadOption}
                   onResetResult={() => {
                     setResult(null);
+                    setDownloadState(null);
                     setUrlValue('');
                     setError(null);
                     inputRef.current?.focus();

@@ -25,6 +25,11 @@ interface DownloaderCardProps {
   clipboardMessage: string | null;
   onPasteFromClipboard: () => void;
   result: ExtractedVideoResult | null;
+  downloadState: {
+    formatId: string;
+    status: 'downloading' | 'saved' | 'opened' | 'error';
+    progress: number | null;
+  } | null;
   onDownloadOption: (format: VideoFormatOption) => void;
   onResetResult: () => void;
   largeText: boolean;
@@ -42,6 +47,7 @@ export function DownloaderCard({
   clipboardMessage,
   onPasteFromClipboard,
   result,
+  downloadState,
   onDownloadOption,
   onResetResult,
   largeText,
@@ -181,6 +187,7 @@ export function DownloaderCard({
       {result && !isLoading && (
         <VideoResultCard
           result={result}
+          downloadState={downloadState}
           onDownloadOption={onDownloadOption}
           onReset={onResetResult}
         />
